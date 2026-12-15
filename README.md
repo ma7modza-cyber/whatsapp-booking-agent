@@ -194,3 +194,45 @@ For Meta Cloud API tenants, add `"meta_phone_number_id": "..."`. For asynchronou
   `MAX_WEBHOOK_BYTES` defaults to 65536 bytes.
 - Run behind a production WSGI server before serving real businesses. Flask's
   built-in server is suitable for the current prototype, not production load.
+
+## Telegram channel (optional)
+
+The bot can also answer customers on Telegram, alongside or instead of
+WhatsApp. Telegram bots are free - no Meta business account, no Twilio, no
+per-message fees. Each business gets its own bot.
+
+### 1. Create the bot
+
+In Telegram, open **@BotFather**, send `/newbot`, and follow the prompts. It
+gives you a token like `123456:ABC-DEF...`.
+
+### 2. Configure it
+
+Put the token in `.env` under the variable named by that business's
+`telegram.bot_token_env` in `businesses.json` (default
+`TELEGRAM_BOT_TOKEN_BARBER_SHOP`). The token never goes in `businesses.json`
+itself - this repo is public.
+
+To let the owner use Telegram too (owner commands, booking pings), add their
+Telegram user id to `telegram.owner_user_ids` in `businesses.json`. Set this ID only in the private deployment config (`BUSINESSES_CONFIG`),
+not in the public repository. The owner must first start a private chat with
+that business's bot before Telegram can deliver notifications.
+
+### 3. Point Telegram at the server
+
+Generate a separate random webhook secret per business and store it in `.env`
+under the variable named by `telegram.webhook_secret_env` (default
+`TELEGRAM_WEBHOOK_SECRET_BARBER_SHOP`). With the server reachable over HTTPS,
+register `https://<public-host>/webhook/telegram/barber-shop` with Telegram's
+`setWebhook` method. Use `secret_token` set to the same per-business value,
+and set `allowed_updates` to `["message"]`. The route will reject updates
+without the matching `X-Telegram-Bot-Api-Secret-Token` header. See the
+[official Telegram Bot API](https://core.telegram.org/bots/api#setwebhook).
+Never put the bot token in the inbound webhook URL, logs, or chat.
+
+### Notes
+
+- Only private text chats are supported. Customers must message the bot first - a Telegram bot cannot start a chat.
+- Booking rules and availability are shared with WhatsApp. Conversation
+  history and customer booking lookup use separate identities, so customers
+  should use the same channel to see or cancel their own bookings.
