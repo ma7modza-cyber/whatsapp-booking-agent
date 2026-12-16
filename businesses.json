@@ -7,6 +7,11 @@
       "slot_step_minutes": 30,
       "inbound_whatsapp_numbers": ["whatsapp:+14155238886"],
       "owner_whatsapp_numbers": ["whatsapp:+972543161309"],
+      "telegram": {
+        "bot_token_env": "TELEGRAM_BOT_TOKEN_BARBER_SHOP",
+        "webhook_secret_env": "TELEGRAM_WEBHOOK_SECRET_BARBER_SHOP",
+        "owner_user_ids": []
+      },
       "opening_hours": {
         "sunday": ["09:00", "19:00"],
         "monday": ["09:00", "19:00"],

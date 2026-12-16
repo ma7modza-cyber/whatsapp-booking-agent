@@ -19,7 +19,7 @@ if DEFAULT_BUSINESS_ID not in BUSINESSES:
 
 def normalize_number(number):
     value = (number or "").strip()
-    if value and not value.startswith("whatsapp:"):
+    if value and not value.startswith(("whatsapp:", "telegram:")):
         value = f"whatsapp:{value}"
     return value
 
@@ -54,3 +54,27 @@ def resolve_meta_phone_number_id(phone_number_id):
         if str(config.get("meta_phone_number_id", "")).strip() == needle and needle:
             return business_id
     return None
+
+
+def get_telegram_token(business_id):
+    """The business's Telegram bot token, read from the env var its config names.
+
+    Tokens are secrets and this repo is public, so businesses.json holds only the
+    env var name (telegram.bot_token_env); the value lives in .env."""
+    env_name = (get_business(business_id).get("telegram") or {}).get("bot_token_env", "")
+    return os.environ.get(env_name, "") if env_name else ""
+
+
+def get_telegram_webhook_secret(business_id):
+    """Independent per-business inbound credential, never part of the URL."""
+    env_name = (get_business(business_id).get("telegram") or {}).get("webhook_secret_env", "")
+    return os.environ.get(env_name, "") if env_name else ""
+
+
+def owner_identifiers(business_id):
+    """Every normalized sender id the owner can write from, across channels."""
+    config = get_business(business_id)
+    identifiers = {normalize_number(n) for n in config.get("owner_whatsapp_numbers", [])}
+    for user_id in (config.get("telegram") or {}).get("owner_user_ids", []):
+        identifiers.add(f"telegram:{user_id}")
+    return identifiers

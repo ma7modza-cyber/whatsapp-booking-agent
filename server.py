@@ -1,5 +1,6 @@
-"""Flask webhook for Twilio and Meta WhatsApp messages."""
+"""Flask webhooks for WhatsApp and Telegram."""
 import logging
+import hmac
 import os
 import threading
 from xml.sax.saxutils import escape as xml_escape
@@ -15,6 +16,7 @@ load_dotenv()
 import agent
 import businesses
 import security
+import telegram
 import whatsapp
 
 app = Flask(__name__)
@@ -90,6 +92,61 @@ def _reply_via_api(sender, text, business_id):
         logger.exception("failed to deliver Twilio reply sender=%s business=%s", sender, business_id)
         return
     logger.info("Twilio outbound sender=%s business=%s answer_length=%d", sender, business_id, len(answer))
+
+
+
+@app.post("/webhook/telegram/<business_id>")
+def telegram_incoming(business_id):
+    if business_id not in businesses.BUSINESSES:
+        return "forbidden", 403
+    secret = businesses.get_telegram_webhook_secret(business_id)
+    header = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if (not secret or not businesses.get_telegram_token(business_id)
+            or not hmac.compare_digest(secret.encode(), header.encode())):
+        return "forbidden", 403
+
+    update = request.get_json(silent=True)
+    message = update.get("message") if isinstance(update, dict) else None
+    if not isinstance(message, dict):
+        return "ok", 200
+    text, chat, user = (message.get(k) for k in ("text", "chat", "from"))
+    if not isinstance(text, str) or not isinstance(chat, dict) or not isinstance(user, dict):
+        return "ok", 200
+    chat_id, user_id = chat.get("id"), user.get("id")
+    # Owner commands and customer booking details must remain in direct chats.
+    if (chat.get("type") != "private" or type(user_id) is not int or user_id <= 0
+            or type(chat_id) is not int or chat_id != user_id or user.get("is_bot")):
+        return "ok", 200
+    text = text.strip()
+    if not text:
+        return "ok", 200
+    if text == "/start" or text.startswith("/start "):
+        locale = user.get("language_code")
+        locale = locale.split("-")[0] if isinstance(locale, str) else "en"
+        text = {"he": "שלום", "ar": "مرحبا"}.get(locale, "hello")
+    sender = f"telegram:{user_id}"
+    if not _limiter.allow(("telegram", business_id, sender)):
+        return "ok", 200
+    threading.Thread(target=_reply_via_telegram, args=(sender, chat_id, text, business_id), daemon=True).start()
+    return "ok", 200
+
+
+def _reply_via_telegram(sender, chat_id, text, business_id):
+    """Generate the receptionist reply and deliver it through the Bot API."""
+    try:
+        answer = agent.reply(sender, text, business_id)
+    except Exception:
+        logger.exception("error handling Telegram message sender=%s business=%s", sender, business_id)
+        answer = _ERROR_REPLY
+    if not isinstance(answer, str) or not answer.strip():
+        logger.error("empty Telegram reply sender=%s business=%s", sender, business_id)
+        answer = _ERROR_REPLY
+    try:
+        telegram.send_text(chat_id, answer, business_id)
+    except RuntimeError as exc:
+        logger.warning("Telegram delivery failed for business=%s: %s", business_id, exc)
+        return
+    logger.info("Telegram outbound sender=%s business=%s answer_length=%d", sender, business_id, len(answer))
 
 
 def _handle_meta():

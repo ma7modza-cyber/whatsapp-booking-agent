@@ -1,4 +1,4 @@
-"""The AI receptionist: DeepSeek chat + tool calling. Used by both the CLI and the WhatsApp server."""
+"""The AI receptionist: DeepSeek chat + tool calling. Used by the CLI and the webhook server (WhatsApp and Telegram)."""
 import json
 import logging
 import os
@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 import requests
 import bookings
 import businesses
+import telegram
 import whatsapp
 
 logger = logging.getLogger(__name__)
@@ -16,11 +17,11 @@ BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-pro")
 
-SYSTEM_PROMPT = """You are the WhatsApp receptionist for {business_name}, a men's hair salon.
+SYSTEM_PROMPT = """You are the {channel} receptionist for {business_name}, a men's hair salon.
 
 Rules:
 - Reply in the SAME language the customer writes in: Hebrew, Arabic, or English.
-- Keep every message short and warm, like a real WhatsApp chat. No formal letters, no bullet-point essays.
+- Keep every message short and warm, like a real {channel} chat. No formal letters, no bullet-point essays.
 - Customers can: see services and prices, check available times, book, see their bookings, cancel.
 - NEVER invent times. Only offer slots returned by the get_available_slots tool.
 - Never skip the barber choice or choose a barber for the customer. In Hebrew ask: "איזה ספר תרצה? עומר, עלי או יוסף?" (using the configured names returned by get_workers).
@@ -168,7 +169,7 @@ def _owner_ping(kind, language, line):
 
 
 def _notify_owner(business_id, text):
-    """WhatsApp the tenant's owner(s) about a booking event.
+    """Message the tenant's owner(s) about a booking event (WhatsApp and Telegram).
 
     Runs on a daemon thread: the send is a blocking Twilio/Meta REST call and
     the Twilio webhook budget is ~15s, so a slow or rejected send must never
@@ -180,6 +181,11 @@ def _notify_owner(business_id, text):
                 whatsapp.send_text(businesses.normalize_number(number), text, business_id)
             except Exception:
                 logging.exception("owner notification failed")
+        for user_id in (config.get("telegram") or {}).get("owner_user_ids", []):
+            try:
+                telegram.send_text(user_id, text, business_id)
+            except Exception:
+                logging.exception("owner telegram notification failed")
     threading.Thread(target=_send, daemon=True).start()
 
 # A confirmed booking leaves the prior date/time in the conversation. Without this
@@ -209,10 +215,7 @@ def _post_booking_reply(text):
 
 
 def _run_tool(business_id, customer_id, name, args):
-    owner_numbers = {
-        businesses.normalize_number(n)
-        for n in businesses.get_business(business_id).get("owner_whatsapp_numbers", [])
-    }
+    owner_numbers = businesses.owner_identifiers(business_id)
     normalized_customer_id = businesses.normalize_number(customer_id)
     if name == "get_services":
         return {"services": bookings.list_services(business_id)}
@@ -310,10 +313,7 @@ def _reply_unlocked(customer_id, text, business_id=None):
     business_id = business_id or businesses.DEFAULT_BUSINESS_ID
     logger.info("reply start business=%s customer=%s text_length=%d", business_id, customer_id, len(text))
     config = businesses.get_business(business_id)
-    owner_numbers = {
-        businesses.normalize_number(n)
-        for n in config.get("owner_whatsapp_numbers", [])
-    }
+    owner_numbers = businesses.owner_identifiers(business_id)
     normalized_customer_id = businesses.normalize_number(customer_id)
     conversation_key = (business_id, customer_id)
     with _state_lock:
@@ -347,7 +347,8 @@ def _reply_unlocked(customer_id, text, business_id=None):
         raise RuntimeError("DEEPSEEK_API_KEY is not set. Put it in your .env file.")
 
     now = datetime.now(bookings.business_timezone(business_id))
-    system = SYSTEM_PROMPT.replace("{business_name}", config["name"]).replace("{today}", now.strftime("%Y-%m-%d")) \
+    channel = "Telegram" if customer_id.startswith("telegram:") else "WhatsApp"
+    system = SYSTEM_PROMPT.replace("{channel}", channel).replace("{business_name}", config["name"]).replace("{today}", now.strftime("%Y-%m-%d")) \
                           .replace("{weekday}", now.strftime("%A")) \
                           .replace("{now}", now.strftime("%H:%M"))
     with _state_lock:
